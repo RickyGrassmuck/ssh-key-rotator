@@ -54,3 +54,19 @@ jobs:
           cp dist/SHA256SUMS /tmp/first
           make dist VERSION=v0.0.0-ci
           diff /tmp/first dist/SHA256SUMS
+
+  # The one check to require in branch protection: its name never changes, unlike the matrix
+  # jobs' (which include the Go version). It must run even when a needed job fails, because
+  # GitHub counts a skipped required check as passing.
+  ci-ok:
+    if: always()
+    needs: [test, dist]
+    runs-on: ubuntu-latest
+    steps:
+      - name: all CI jobs passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then echo "::error::A CI job didn't pass ($r)."; exit 1; fi
+          done
