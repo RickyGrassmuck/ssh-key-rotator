@@ -221,6 +221,7 @@ func runKeygen(u *UI) {
 	if u.dryRun {
 		u.Warn("Dry run: nothing is generated, written or contacted; commands are shown instead.")
 	}
+	riskNotice(u)
 	home := homeDir(u)
 	for _, c := range []string{"ssh", "ssh-keygen"} {
 		if _, err := exec.LookPath(c); err != nil {
