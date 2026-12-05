@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -15,8 +14,8 @@ import (
 
 // parsePublicKey returns the first OpenSSH public key line in s, checked for well-formedness.
 func parsePublicKey(s string) (string, error) {
-	if strings.Contains(s, "PRIVATE KEY") {
-		return "", errors.New("that's a private key file; give the .pub file")
+	if strings.Contains(s, "-----BEGIN") || strings.Contains(s, "PuTTY-User-Key-File") {
+		return "", errors.New("that's a private key (or PEM) file; give the OpenSSH .pub file")
 	}
 	for _, line := range strings.Split(s, "\n") {
 		line = strings.TrimSpace(line)
@@ -49,28 +48,33 @@ var weakCurveTypes = map[string]bool{
 }
 
 func askBase(u *UI, prompt, def string) string {
-	b := strings.TrimRight(u.Ask(prompt, def), "/")
-	if b == "" {
+	in := u.Ask(prompt, def)
+	if in == "" {
 		return ""
 	}
-	if !strings.Contains(b, "://") {
-		b = "https://" + b
-	}
-	p, err := url.Parse(b)
-	if err != nil || p.Host == "" {
-		u.Warn("%q isn't a URL.", b)
+	base, insecure, err := parseBaseURL(in)
+	if err != nil {
+		u.Warn("%v", err)
 		return ""
 	}
-	if p.Scheme != "https" && !u.Confirm("That isn't HTTPS, so your token would cross the network unencrypted. Continue?", false) {
+	if insecure && !u.Confirm("That isn't HTTPS, so your token would cross the network unencrypted. Continue?", false) {
 		return ""
 	}
-	return b
+	return base
+}
+
+// tokenSource is an environment variable a token may come from. Expected says whether this
+// destination is the one the variable is meant for; the prompt defaults to yes only then, so a
+// token for one server isn't sent to another with a single Enter.
+type tokenSource struct {
+	Env      string
+	Expected bool
 }
 
 // getToken looks in environment variables, then alt (e.g. a CLI login), then asks.
-func getToken(u *UI, envVars []string, help string, alt func() string) string {
-	for _, e := range envVars {
-		if v := strings.TrimSpace(os.Getenv(e)); v != "" && u.Confirm("Use the token in $"+e+"?", true) {
+func getToken(u *UI, dest string, sources []tokenSource, help string, alt func() string) string {
+	for _, src := range sources {
+		if v := strings.TrimSpace(os.Getenv(src.Env)); v != "" && u.Confirm("Send the token in $"+src.Env+" to "+dest+"?", src.Expected) {
 			return v
 		}
 	}
@@ -80,22 +84,27 @@ func getToken(u *UI, envVars []string, help string, alt func() string) string {
 		}
 	}
 	u.Info("%s", help)
-	return u.Secret("Paste the token (input hidden; empty to skip)")
+	return u.Secret("Paste the token for " + dest + " (input hidden; empty to skip)")
 }
 
 func buildGitHub(u *UI) keyHost {
 	host := u.Ask("GitHub host", "github.com")
-	host = strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://"), "/")
+	host = strings.ToLower(strings.TrimRight(strings.TrimPrefix(host, "https://"), "/"))
+	if !hostPortRe.MatchString(host) {
+		u.Warn("%q isn't a host name (e.g. github.com or ghe.example.com).", cleanLine(host))
+		return nil
+	}
 	if u.dryRun {
 		return newGitHub(host, "")
 	}
 	help := fmt.Sprintf("Create a token at https://%s/settings/tokens/new?scopes=write:public_key&description=ssh-key-rotator\n"+
 		"(classic token, scope write:public_key), or a fine-grained token with the account permission \"Git SSH keys: read and write\".", host)
-	envs := []string{"GH_TOKEN", "GITHUB_TOKEN"}
-	if host != "github.com" {
-		envs = []string{"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+	dotcom := host == "github.com"
+	sources := []tokenSource{{"GH_TOKEN", dotcom}, {"GITHUB_TOKEN", dotcom}}
+	if !dotcom {
+		sources = []tokenSource{{"GH_ENTERPRISE_TOKEN", true}, {"GITHUB_ENTERPRISE_TOKEN", true}}
 	}
-	tok := getToken(u, envs, help, func() string {
+	tok := getToken(u, host, sources, help, func() string {
 		if _, err := exec.LookPath("gh"); err != nil {
 			return ""
 		}
@@ -124,7 +133,7 @@ func buildGitLab(u *UI) keyHost {
 		return newGitLab(base, "")
 	}
 	help := fmt.Sprintf("Create a personal access token with the 'api' scope at\n%s/-/user_settings/personal_access_tokens?name=ssh-key-rotator&scopes=api", base)
-	tok := getToken(u, []string{"GITLAB_TOKEN"}, help, nil)
+	tok := getToken(u, hostOf(base), []tokenSource{{"GITLAB_TOKEN", hostOf(base) == "gitlab.com"}}, help, nil)
 	if tok == "" {
 		return nil
 	}
@@ -140,7 +149,11 @@ func buildGitea(u *UI) keyHost {
 		return newGitea(base, "")
 	}
 	help := fmt.Sprintf("Create an access token with the write:user scope at %s/user/settings/applications", base)
-	tok := getToken(u, []string{"GITEA_TOKEN", "FORGEJO_TOKEN", "CODEBERG_TOKEN"}, help, nil)
+	sources := []tokenSource{{"GITEA_TOKEN", false}, {"FORGEJO_TOKEN", false}}
+	if hostOf(base) == "codeberg.org" {
+		sources = []tokenSource{{"CODEBERG_TOKEN", true}, {"FORGEJO_TOKEN", false}}
+	}
+	tok := getToken(u, hostOf(base), sources, help, nil)
 	if tok == "" {
 		return nil
 	}
@@ -157,7 +170,7 @@ func buildBitbucket(u *UI) keyHost {
 	}
 	help := "Create an API token at https://id.atlassian.com/manage-profile/security/api-tokens\n" +
 		"with permission to read your account and to read and write SSH keys."
-	tok := getToken(u, []string{"BITBUCKET_API_TOKEN", "BITBUCKET_APP_PASSWORD"}, help, nil)
+	tok := getToken(u, "api.bitbucket.org", []tokenSource{{"BITBUCKET_API_TOKEN", true}, {"BITBUCKET_APP_PASSWORD", true}}, help, nil)
 	if tok == "" {
 		return nil
 	}
@@ -170,7 +183,7 @@ func buildSourceHut(u *UI) keyHost {
 	}
 	help := "Create a personal access token at https://meta.sr.ht/oauth2/personal-token\n" +
 		"with read/write access to meta.sr.ht SSH keys (and read access to your profile)."
-	tok := getToken(u, []string{"SRHT_TOKEN"}, help, nil)
+	tok := getToken(u, "meta.sr.ht", []tokenSource{{"SRHT_TOKEN", true}}, help, nil)
 	if tok == "" {
 		return nil
 	}
@@ -220,12 +233,12 @@ func uploadKeys(u *UI, id Identity, title, stepTitle string) {
 func uploadOne(u *UI, h keyHost, pub, title string) {
 	t := title
 	if _, ok := h.(*sourceHut); ok {
-		u.Info("SourceHut names keys by their comment (%q).", strings.Join(strings.Fields(pub)[2:], " "))
+		u.Info("SourceHut names keys by their comment (%q).", cleanLine(strings.Join(strings.Fields(pub)[2:], " ")))
 	} else {
 		t = u.Ask("Key title on "+h.Name(), title)
 	}
 	if u.dryRun {
-		u.Info("(dry run) Would list your existing keys, then send: %s", h.Preview(t, pub))
+		u.Info("(dry run) Would list your existing keys, then send: %s", cleanLine(h.Preview(t, pub)))
 		return
 	}
 	u.Info("This will contact %s: list your SSH keys, then add this one if it's missing.", h.Name())
@@ -254,5 +267,5 @@ func uploadOne(u *UI, h keyHost, pub, title string) {
 		}
 		return
 	}
-	u.OK("Added the key to %s as %q.", h.Name(), t)
+	u.OK("Added the key to %s as %q.", h.Name(), cleanLine(t))
 }

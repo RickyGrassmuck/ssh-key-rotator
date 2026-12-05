@@ -62,11 +62,20 @@ func (u *UI) Die(format string, a ...any) {
 }
 
 func (u *UI) readLine() string {
-	s, err := u.in.ReadString('\n')
-	if err != nil && s == "" {
+	s, ok := u.tryReadLine()
+	if !ok {
 		u.Die("No input; stopping.")
 	}
-	return strings.TrimRight(s, "\r\n")
+	return s
+}
+
+// tryReadLine reads one line; ok is false at end of input.
+func (u *UI) tryReadLine() (string, bool) {
+	s, err := u.in.ReadString('\n')
+	if err != nil && s == "" {
+		return "", false
+	}
+	return strings.TrimRight(s, "\r\n"), true
 }
 
 // Ask prompts for a line of text, returning def when the answer is empty.
@@ -97,29 +106,37 @@ func (u *UI) Confirm(q string, def bool) bool {
 	return strings.HasPrefix(s, "y")
 }
 
-// Secret reads a line without echoing it when stdin is a terminal.
+// Secret reads a line without echoing it when stdin is a terminal. Echo is always turned back
+// on before it returns or stops the program.
 func (u *UI) Secret(prompt string) string {
-	fmt.Fprintf(u.out, "%s: ", prompt)
 	tty := isTerminal(os.Stdin)
-	if tty {
-		setEcho(false)
-		defer setEcho(true)
+	if tty && setEcho(false) != nil {
+		u.Warn("Couldn't turn off terminal echo (is stty installed?); what you type will be visible.")
+		if !u.Confirm("Type the token anyway?", false) {
+			return ""
+		}
+		tty = false
 	}
-	s := strings.TrimSpace(u.readLine())
+	fmt.Fprintf(u.out, "%s: ", prompt)
+	s, ok := u.tryReadLine()
 	if tty {
+		_ = setEcho(true)
 		fmt.Fprintln(u.out)
 	}
-	return s
+	if !ok {
+		u.Die("No input; stopping.")
+	}
+	return strings.TrimSpace(s)
 }
 
-func setEcho(on bool) {
+func setEcho(on bool) error {
 	arg := "-echo"
 	if on {
 		arg = "echo"
 	}
 	cmd := exec.Command("stty", arg)
 	cmd.Stdin = os.Stdin
-	_ = cmd.Run()
+	return cmd.Run()
 }
 
 // Run shows a command and runs it attached to the terminal. In dry-run mode it only shows it.
@@ -139,6 +156,16 @@ func (u *UI) ShowCmd(name string, args ...string) {
 		parts = append(parts, shellQuote(a))
 	}
 	fmt.Fprintf(u.out, "%s %s\n", u.paint("1", "$"), strings.Join(parts, " "))
+}
+
+// interactiveStdout runs a command whose prompts need the terminal (PIN entry, touch requests)
+// and returns only its stdout.
+func interactiveStdout(name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	var out strings.Builder
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, &out, os.Stderr
+	err := cmd.Run()
+	return out.String(), err
 }
 
 // output runs a read-only command (also in dry-run mode) and returns its stdout.

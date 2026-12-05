@@ -97,18 +97,18 @@ func (c *apiClient) do(ctx context.Context, method, u string, body, out any) err
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		msg := strings.TrimSpace(string(data))
+		msg := []rune(cleanLine(strings.TrimSpace(string(data))))
 		if len(msg) > 400 {
-			msg = msg[:400] + "..."
+			msg = append(msg[:400], []rune("...")...)
 		}
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			msg = "redirected to " + resp.Header.Get("Location") + " (check the base URL)"
+			msg = []rune("redirected to " + cleanLine(resp.Header.Get("Location")) + " (not followed; check the base URL)")
 		}
-		return &apiError{Status: resp.StatusCode, Body: msg}
+		return &apiError{Status: resp.StatusCode, Body: string(msg)}
 	}
 	if out != nil && len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, out); err != nil {
-			return fmt.Errorf("unexpected response from %s: %w", u, err)
+			return fmt.Errorf("unexpected response from %s: %w", cleanLine(u), err)
 		}
 	}
 	return nil
@@ -306,8 +306,9 @@ func (g *gitea) Hint(err error) string {
 // ---------- Bitbucket Cloud ----------
 
 type bitbucket struct {
-	api string
-	c   *apiClient
+	api     string
+	c       *apiClient
+	keysURL string // cached /users/{uuid}/ssh-keys URL
 }
 
 func newBitbucket(user, token string) *bitbucket {
@@ -320,6 +321,9 @@ func (b *bitbucket) Name() string   { return "Bitbucket Cloud" }
 func (b *bitbucket) GitSSH() string { return "git@bitbucket.org" }
 
 func (b *bitbucket) userPath(ctx context.Context) (string, error) {
+	if b.keysURL != "" {
+		return b.keysURL, nil
+	}
 	var me struct {
 		UUID string `json:"uuid"`
 	}
@@ -329,7 +333,16 @@ func (b *bitbucket) userPath(ctx context.Context) (string, error) {
 	if me.UUID == "" {
 		return "", errors.New("Bitbucket didn't return your account UUID")
 	}
-	return b.api + "/users/" + url.PathEscape(me.UUID) + "/ssh-keys", nil
+	b.keysURL = b.api + "/users/" + url.PathEscape(me.UUID) + "/ssh-keys"
+	return b.keysURL, nil
+}
+
+// sameOrigin reports whether link has the same scheme and host as base, so credentials are
+// never sent elsewhere by a pagination link.
+func sameOrigin(base, link string) bool {
+	b, err1 := url.Parse(base)
+	l, err2 := url.Parse(link)
+	return err1 == nil && err2 == nil && l.User == nil && b.Scheme == l.Scheme && b.Host == l.Host
 }
 
 func (b *bitbucket) Keys(ctx context.Context) ([]string, error) {
@@ -340,8 +353,8 @@ func (b *bitbucket) Keys(ctx context.Context) ([]string, error) {
 	next += "?pagelen=100"
 	var all []string
 	for i := 0; next != "" && i < 50; i++ {
-		if !strings.HasPrefix(next, b.api+"/") {
-			return nil, fmt.Errorf("refusing to follow pagination link outside %s", b.api)
+		if !sameOrigin(b.api, next) {
+			return nil, fmt.Errorf("refusing to follow a pagination link to another host (expected %s)", b.api)
 		}
 		var page struct {
 			Values []keyJSON `json:"values"`
@@ -409,7 +422,7 @@ func (s *sourceHut) query(ctx context.Context, q string, vars map[string]any, da
 	if len(resp.Errors) > 0 {
 		msgs := make([]string, len(resp.Errors))
 		for i, e := range resp.Errors {
-			msgs[i] = e.Message
+			msgs[i] = cleanLine(e.Message)
 		}
 		return fmt.Errorf("SourceHut: %s", strings.Join(msgs, "; "))
 	}

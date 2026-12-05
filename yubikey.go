@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,7 +105,12 @@ func checkTools(u *UI) string {
 func selectYubiKey(u *UI) YubiKey {
 	u.Step("2/9  Finding your YubiKey")
 	out, _ := output("ykman", "list", "--serials")
-	serials := strings.Fields(out)
+	var serials []string
+	for _, f := range strings.Fields(out) {
+		if serialRe.MatchString(f) { // serials end up in file names and ykman arguments
+			serials = append(serials, f)
+		}
+	}
 	var yk YubiKey
 	switch len(serials) {
 	case 0:
@@ -132,7 +139,7 @@ func selectYubiKey(u *UI) YubiKey {
 		u.Die("ykman info failed: %v", err)
 	}
 	for _, l := range filterLines(info, "Device type:", "Serial number:", "Firmware version:") {
-		u.Info("%s", l)
+		u.Info("%s", cleanLine(l))
 	}
 	if !regexp.MustCompile(`(?m)^PIV\s+Enabled`).MatchString(info) {
 		u.Warn("PIV doesn't show as enabled over USB on this key (ykman config usb --enable PIV).")
@@ -149,7 +156,7 @@ func pivStatus(u *UI, yk YubiKey) string {
 	}
 	for _, l := range filterLines(info, "PIN tries", "PUK tries", "Management key", "WARNING", "Slot ",
 		"  Private key type:", "  Subject DN:") {
-		u.Info("%s", l)
+		u.Info("%s", cleanLine(l)) // certificate subjects are attacker-writable with the management key
 	}
 	defPIN := strings.Contains(strings.ToLower(info), "default pin")
 	if defPIN {
@@ -186,14 +193,14 @@ func chooseSlot(u *UI, pivInfo string) (slot string, reuse bool) {
 	}
 	u.Warn("Slot %s already holds a key or certificate:", strings.ToUpper(slot))
 	for _, l := range d {
-		u.Warn("%s", l)
+		u.Warn("%s", cleanLine(l))
 	}
 	u.Info("You can use that key as it is (skip to the SSH config, servers and code hosts), or replace it.")
 	u.Info("Replacing destroys it for good, along with anything that relies on it.")
 	switch u.Ask("Type 'use' to keep it, 'overwrite "+slot+"' to replace it, or press Enter to stop", "") {
 	case "use":
-		if strings.Contains(strings.Join(d, "\n"), "ECCP256") || strings.Contains(strings.Join(d, "\n"), "RSA1024") {
-			u.Warn("That key is on a curve or size the NSA advisory implicates (P-256 / RSA-1024).")
+		if weakSlotKey(d) {
+			u.Warn("That key is a 256-bit curve or a small RSA key (P-256, Ed25519 or RSA-1024), the kind this tool replaces.")
 			if !u.Confirm("Use it anyway?", false) {
 				os.Exit(0)
 			}
@@ -206,27 +213,77 @@ func chooseSlot(u *UI, pivInfo string) (slot string, reuse bool) {
 	return "", false
 }
 
-// pemToSSH converts a PEM public key to an OpenSSH public key line (without comment).
-func pemToSSH(pem string) (string, error) {
+// weakSlotKey reports whether "ykman piv info" lines describe a key this tool means to replace.
+func weakSlotKey(details []string) bool {
+	j := strings.Join(details, "\n")
+	for _, t := range []string{"ECCP256", "ED25519", "X25519", "RSA1024"} {
+		if strings.Contains(j, t) {
+			return true
+		}
+	}
+	return false
+}
+
+var pemPublicKeyRe = regexp.MustCompile(`(?s)-----BEGIN PUBLIC KEY-----\n.*?\n-----END PUBLIC KEY-----`)
+
+// pemToSSH converts the first PEM public key in text to an OpenSSH public key line (no comment).
+func pemToSSH(text string) (pem, line string, err error) {
+	pem = pemPublicKeyRe.FindString(text)
+	if pem == "" {
+		return "", "", errors.New("no PEM public key in ykman's output")
+	}
 	cmd := exec.Command("ssh-keygen", "-i", "-m", "PKCS8", "-f", "/dev/stdin")
-	cmd.Stdin = strings.NewReader(pem)
+	cmd.Stdin = strings.NewReader(pem + "\n")
 	out, err := cmd.Output()
 	if err != nil {
-		return "", err
+		return "", "", fmt.Errorf("ssh-keygen couldn't convert it: %w", err)
 	}
-	return strings.TrimSpace(string(out)), nil
+	return pem + "\n", strings.TrimSpace(string(out)), nil
+}
+
+// savePub writes the PEM and OpenSSH public keys and checks that OpenSSH sees the key through
+// PKCS#11.
+func savePub(u *UI, k KeyFiles, pem, pub, lib string) {
+	if err := os.MkdirAll(k.Dir, 0o700); err != nil {
+		u.Die("Creating %s: %v", k.Dir, err)
+	}
+	if err := os.WriteFile(k.PEM, []byte(pem), 0o644); err != nil {
+		u.Die("Writing %s: %v", k.PEM, err)
+	}
+	if err := os.WriteFile(k.Pub, []byte(pub+"\n"), 0o644); err != nil {
+		u.Die("Writing %s: %v", k.Pub, err)
+	}
+	u.OK("Public key saved to %s", k.Pub)
+	if listed, _ := output("ssh-keygen", "-D", lib); strings.Contains(listed, strings.Fields(pub)[1]) {
+		u.OK("OpenSSH sees the key through %s", lib)
+	} else {
+		u.Warn("OpenSSH can't see the key through %s yet. Unplug and replug the YubiKey, then check with: ssh-keygen -D %s", lib, lib)
+	}
 }
 
 // useExistingKey reads the public key of the key already in slot and makes sure k.Pub holds it.
+//
+// ykman takes a slot's public key from its certificate when there is one, and anyone holding the
+// management key can write a certificate carrying a different public key. --verify makes the
+// slot sign a challenge, proving the exported key matches the private key on the device, so a
+// planted certificate can't get someone else's key authorized on your servers.
 func useExistingKey(u *UI, yk YubiKey, slot string, k KeyFiles, lib string) string {
 	u.Step("5-6/9  Using the key already in slot %s", strings.ToUpper(slot))
-	pem, err := output("ykman", yk.args("piv", "keys", "export", slot, "-")...)
-	if err != nil {
-		u.Die("Reading the public key from slot %s failed: %v", strings.ToUpper(slot), err)
+	var text string
+	var err error
+	if u.dryRun {
+		u.Info("(dry run) A real run proves the key matches the slot's private key (ykman --verify asks for the PIN, maybe a touch).")
+		text, err = output("ykman", yk.args("piv", "keys", "export", slot, "-")...)
+	} else {
+		u.Info("Checking that slot %s's public key matches its private key: ykman asks for your PIN, and the YubiKey may blink for a touch.", strings.ToUpper(slot))
+		text, err = interactiveStdout("ykman", yk.args("piv", "keys", "export", "--verify", slot, "-")...)
 	}
-	conv, err := pemToSSH(pem)
 	if err != nil {
-		u.Die("Converting the public key failed: %v", err)
+		u.Die("Reading and verifying the public key in slot %s failed: %v. If ykman reported a mismatch, don't use this slot.", strings.ToUpper(slot), err)
+	}
+	pem, conv, err := pemToSSH(text)
+	if err != nil {
+		u.Die("Reading the public key from slot %s: %v", strings.ToUpper(slot), err)
 	}
 	pub := conv + " " + k.Comment
 	if existing, err := os.ReadFile(k.Pub); err == nil {
@@ -240,19 +297,7 @@ func useExistingKey(u *UI, yk YubiKey, slot string, k KeyFiles, lib string) stri
 		u.Info("(dry run) Would write %s and %s", k.PEM, k.Pub)
 		return pub
 	}
-	if err := os.MkdirAll(k.Dir, 0o700); err != nil {
-		u.Die("Creating %s: %v", k.Dir, err)
-	}
-	if err := os.WriteFile(k.PEM, []byte(pem), 0o644); err != nil {
-		u.Die("Writing %s: %v", k.PEM, err)
-	}
-	if err := os.WriteFile(k.Pub, []byte(pub+"\n"), 0o644); err != nil {
-		u.Die("Writing %s: %v", k.Pub, err)
-	}
-	u.OK("Public key saved to %s", k.Pub)
-	if listed, _ := output("ssh-keygen", "-D", lib); !strings.Contains(listed, strings.Fields(pub)[1]) {
-		u.Warn("OpenSSH can't see this key through %s. Is there a certificate in the slot?", lib)
-	}
+	savePub(u, k, pem, pub, lib)
 	return pub
 }
 
@@ -262,6 +307,13 @@ func choosePolicies(u *UI) (touch, pin string) {
 	touch = strings.ToUpper(u.Ask("Touch policy", "CACHED"))
 	if touch != "CACHED" && touch != "ALWAYS" && touch != "NEVER" {
 		u.Die("Touch policy must be CACHED, ALWAYS or NEVER.")
+	}
+	if touch == "NEVER" {
+		u.Warn("With NEVER, malware on this PC can use the key without you noticing whenever the PIN is cached.")
+		if !u.Confirm("Use NEVER anyway?", false) {
+			touch = "CACHED"
+			u.Info("Using CACHED.")
+		}
 	}
 	u.Info("PIN: ONCE = once per session (each ssh connection is its own session).  ALWAYS = before every signature.")
 	pin = strings.ToUpper(u.Ask("PIN policy", "ONCE"))
@@ -324,25 +376,20 @@ func generateKey(u *UI, yk YubiKey, slot, touch, pin string, k KeyFiles, lib str
 	}
 	if u.dryRun {
 		u.Info("(dry run) The public key would be written to %s", k.Pub)
-		return "ecdsa-sha2-nistp384 AAAA...(dry-run) " + k.Comment
+		return "ecdsa-sha2-nistp384 AAAAdryRunPlaceholder " + k.Comment
 	}
-	conv, err := output("ssh-keygen", "-i", "-m", "PKCS8", "-f", k.PEM)
+	written, err := os.ReadFile(k.PEM)
 	if err != nil {
-		u.Die("Converting the public key failed: %v", err)
+		u.Die("Reading %s: %v", k.PEM, err)
 	}
-	pub := strings.TrimSpace(conv) + " " + k.Comment
+	pem, conv, err := pemToSSH(string(written))
+	if err != nil {
+		u.Die("Converting the public key: %v", err)
+	}
+	pub := conv + " " + k.Comment
 	if !strings.HasPrefix(pub, "ecdsa-sha2-nistp384 ") {
-		u.Die("Expected an ecdsa-sha2-nistp384 key, got %q.", strings.Fields(pub)[0])
+		u.Die("Expected an ecdsa-sha2-nistp384 key, got %q.", cleanLine(strings.Fields(pub)[0]))
 	}
-	if err := os.WriteFile(k.Pub, []byte(pub+"\n"), 0o644); err != nil {
-		u.Die("Writing %s: %v", k.Pub, err)
-	}
-	u.OK("Public key saved to %s", k.Pub)
-	listed, _ := output("ssh-keygen", "-D", lib)
-	if strings.Contains(listed, strings.Fields(pub)[1]) {
-		u.OK("OpenSSH sees the key through %s", lib)
-	} else {
-		u.Warn("OpenSSH can't see the new key through %s yet. Unplug and replug the YubiKey, then check with: ssh-keygen -D %s", lib, lib)
-	}
+	savePub(u, k, pem, pub, lib)
 	return pub
 }

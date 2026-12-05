@@ -54,7 +54,7 @@ var fedora44Types = toSet(strings.Fields("ssh-ed25519 ecdsa-sha2-nistp256 ecdsa-
 var fedora44Accepted = toSet(strings.Split("ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,ssh-ed25519,rsa-sha2-256,rsa-sha2-512", ","))
 
 func TestAssessLocalWithoutMLDSA(t *testing.T) {
-	list := assessLocal("10.2p1", 10, 2, fedora44Types, fedora44Accepted)
+	list := assessLocal("10.2p1", fedora44Types, fedora44Accepted)
 	if list[0].Local || !strings.Contains(list[0].LocalWhy, "10.6") {
 		t.Errorf("ML-DSA should be unavailable with a 10.6 note: %+v", list[0])
 	}
@@ -66,7 +66,7 @@ func TestAssessLocalWithoutMLDSA(t *testing.T) {
 func TestAssessLocalWithMLDSA(t *testing.T) {
 	types := toSet(append(strings.Fields("ssh-mldsa44-ed25519"), "ssh-rsa", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"))
 	accepted := toSet([]string{"ssh-mldsa44-ed25519", "rsa-sha2-512", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"})
-	list := assessLocal("10.6p2", 10, 6, types, accepted)
+	list := assessLocal("10.6p2", types, accepted)
 	if got := list[recommend(list)].Name; !strings.HasPrefix(got, "ML-DSA") {
 		t.Errorf("recommended %q, want the ML-DSA hybrid", got)
 	}
@@ -74,7 +74,7 @@ func TestAssessLocalWithMLDSA(t *testing.T) {
 
 func TestPolicyBlocksType(t *testing.T) {
 	accepted := toSet([]string{"ecdsa-sha2-nistp384"}) // e.g. a strict crypto policy without RSA
-	list := assessLocal("10.2p1", 10, 2, fedora44Types, accepted)
+	list := assessLocal("10.2p1", fedora44Types, accepted)
 	if list[1].Local || !strings.Contains(list[1].LocalWhy, "PubkeyAcceptedAlgorithms") {
 		t.Errorf("RSA should be blocked by policy: %+v", list[1])
 	}
@@ -86,7 +86,7 @@ func TestPolicyBlocksType(t *testing.T) {
 func TestRecommendSkipsTypesAHostRejects(t *testing.T) {
 	types := toSet([]string{"ssh-mldsa44-ed25519", "ssh-rsa", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"})
 	accepted := toSet([]string{"ssh-mldsa44-ed25519", "rsa-sha2-512", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"})
-	list := assessLocal("10.6p2", 10, 6, types, accepted)
+	list := assessLocal("10.6p2", types, accepted)
 	list[0].Rejecting = []string{"git@github.com"} // a host that doesn't take ML-DSA yet
 	list[1].Accepting = []string{"git@github.com"}
 	if got := list[recommend(list)].Name; got != "RSA 4096" {

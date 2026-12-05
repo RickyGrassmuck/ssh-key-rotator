@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const usage = `ssh-key-rotator: replace Ed25519/P-256 SSH keys and register the new key where you log in.
@@ -62,14 +63,18 @@ func main() {
 		fs.Usage()
 		os.Exit(2)
 	}
+	if *keyPath != "" && cmd != "upload" {
+		fmt.Fprintln(os.Stderr, "-key only applies to the upload command.")
+		os.Exit(2)
+	}
 
 	u := newUI(*dry)
 	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-sig
 		if isTerminal(os.Stdin) {
-			setEcho(true)
+			_ = setEcho(true) // in case a token prompt was interrupted
 		}
 		fmt.Fprintln(os.Stderr, "\nInterrupted.")
 		os.Exit(130)
@@ -175,9 +180,9 @@ func runUpload(u *UI, keyPath string) {
 		u.Die("%s: %v", keyPath, err)
 	}
 	f := strings.Fields(pub)
-	u.Info("Key: %s ...%s %s", f[0], f[1][max(0, len(f[1])-12):], strings.Join(f[2:], " "))
+	u.Info("Key: %s ...%s %s", cleanLine(f[0]), f[1][max(0, len(f[1])-12):], cleanLine(strings.Join(f[2:], " ")))
 	if weakCurveTypes[f[0]] {
-		u.Warn("%s is on a 256-bit curve, the kind the NSA advisory implicates. Consider a P-384 or RSA key instead.", f[0])
+		u.Warn("%s is on a 256-bit curve, the kind the NSA advisory implicates. Consider a P-384 or RSA key instead.", cleanLine(f[0]))
 		if !u.Confirm("Upload it anyway?", false) {
 			return
 		}

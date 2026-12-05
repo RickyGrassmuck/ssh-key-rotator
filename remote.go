@@ -4,9 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"io"
-	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -35,8 +35,34 @@ func (id Identity) onlyArgs() []string {
 	)
 }
 
-// remoteAdd appends the key read from stdin to ~/.ssh/authorized_keys unless it's already there.
-const remoteAdd = `umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && k=$(cat) && { grep -qxF "$k" ~/.ssh/authorized_keys || printf "%s\n" "$k" >> ~/.ssh/authorized_keys; }`
+// authorizeScript builds the POSIX sh script that adds pub to ~/.ssh/authorized_keys. It runs as
+// "sh -s" so it works whatever the remote login shell is. The key goes in a quoted heredoc, so
+// the shell never interprets it, and the script:
+//   - skips a key that's already there, matching the base64 blob, whatever the comment or options
+//   - adds a newline first if the file doesn't end with one, so the last key isn't corrupted
+//   - restores SELinux labels, as ssh-copy-id does
+func authorizeScript(pub string) (string, error) {
+	line, blob, err := keyLineForShell(pub)
+	if err != nil {
+		return "", err
+	}
+	return `set -e
+umask 077
+mkdir -p "$HOME/.ssh"
+f="$HOME/.ssh/authorized_keys"
+touch "$f"
+if grep -qF '` + blob + `' "$f"; then
+  echo "The key is already in $f."
+  exit 0
+fi
+if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then printf '\n' >> "$f"; fi
+cat >> "$f" <<'SSH_KEY_ROTATOR_EOF'
+` + line + `
+SSH_KEY_ROTATOR_EOF
+if command -v restorecon >/dev/null 2>&1; then restorecon -F "$HOME/.ssh" "$f" 2>/dev/null || true; fi
+echo "Added the key to $f."
+`, nil
+}
 
 // sshResolved holds what "ssh -G" says about a host.
 type sshResolved struct{ HostName, User, Port, ProxyJump string }
@@ -65,9 +91,14 @@ func parseSSHG(out string) sshResolved {
 
 func setupServers(u *UI, hosts []string, id Identity, step string) {
 	u.Step("%s", step)
-	u.Info("Your public key:\n\n%s\n", id.Pub)
+	u.Info("Your public key:\n\n%s\n", cleanLine(id.Pub))
 	if len(hosts) == 0 {
-		u.Info("No hosts were named for the SSH config. To use the key on a server, append that line to its ~/.ssh/authorized_keys.")
+		u.Info("Servers to add the key to, as you'd type them after 'ssh' (e.g. myserver admin@192.0.2.10).")
+		hosts = strings.Fields(u.Ask("Servers (empty to skip)", ""))
+	}
+	script, err := authorizeScript(id.Pub)
+	if err != nil {
+		u.Warn("Can't install this key automatically: %v", err)
 		return
 	}
 	for _, h := range hosts {
@@ -75,41 +106,69 @@ func setupServers(u *UI, hosts []string, id Identity, step string) {
 			u.Info("Skipping pattern %q (not a single host).", h)
 			continue
 		}
+		if err := checkDest(h); err != nil {
+			u.Warn("Skipping %v.", err)
+			continue
+		}
 		if u.Confirm("Connect to "+h+" now and add the key to its ~/.ssh/authorized_keys? (logs in with your NORMAL SSH setup, i.e. your current agent)", false) {
-			u.ShowCmd("ssh", h, remoteAdd)
+			u.ShowCmd("ssh", "--", h, "sh", "-s")
+			u.Info("  (with a script on stdin that appends the key unless it's already there)")
 			if !u.dryRun {
-				cmd := exec.Command("ssh", h, remoteAdd)
-				cmd.Stdin = strings.NewReader(id.Pub + "\n")
-				cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-				if err := cmd.Run(); err != nil {
+				if _, err := remoteRun(u, strings.NewReader(script), "--", h, "sh", "-s"); err != nil {
 					u.Warn("Couldn't add the key on %s: %v", h, err)
-				} else {
-					u.OK("Key added on %s", h)
 				}
 			}
 		} else {
 			u.Info("To do it yourself, append the public-key line to ~/.ssh/authorized_keys on %s.", h)
 		}
 		if u.Confirm("Connect to "+h+" now to test logging in with ONLY this key (no agent, no passwords)?", false) {
-			g, err := output("ssh", "-G", h)
-			if err != nil {
-				u.Warn("ssh -G %s failed: %v", h, err)
-				continue
-			}
-			r := parseSSHG(g)
-			args := append([]string{"-n"}, id.onlyArgs()...)
-			args = append(args, "-p", r.Port, "-l", r.User)
-			if r.ProxyJump != "" && r.ProxyJump != "none" {
-				args = append(args, "-J", r.ProxyJump)
-			}
-			args = append(args, r.HostName, `echo "Logged in to $(hostname) as $(whoami) with the new key."`)
-			if err := u.Run("ssh", args...); err != nil {
-				u.Warn("Login to %s with the new key failed. Is the key in its authorized_keys?", h)
-			} else if !u.dryRun {
-				u.OK("Login to %s with the new key works.", h)
-			}
+			testLogin(u, id, h)
 		}
 	}
+}
+
+// testLogin logs in to host with only this key. It resolves the host through your config, then
+// connects without it, so nothing else (agent, other keys, ProxyCommand) is used.
+func testLogin(u *UI, id Identity, host string) {
+	g, err := output("ssh", "-G", "--", host)
+	if err != nil {
+		u.Warn("ssh -G %s failed: %v", host, err)
+		return
+	}
+	r := parseSSHG(g)
+	if err := checkDest(r.HostName); err != nil {
+		u.Warn("Not testing: the config's HostName %v.", err)
+		return
+	}
+	args := append([]string{"-n"}, id.onlyArgs()...)
+	args = append(args, "-p", r.Port, "-l", r.User)
+	if r.ProxyJump != "" && r.ProxyJump != "none" {
+		args = append(args, "-J", r.ProxyJump)
+	}
+	args = append(args, "--", r.HostName, `echo "Logged in to $(hostname) as $(whoami) with the new key."`)
+	u.ShowCmd("ssh", args...)
+	if u.dryRun {
+		return
+	}
+	if _, err := remoteRun(u, nil, args...); err != nil {
+		u.Warn("Login to %s with the new key failed. Is the key in its authorized_keys?", host)
+	} else {
+		u.OK("Login to %s with the new key works.", host)
+	}
+}
+
+// remoteRun runs ssh and prints its output after cleaning, since it comes from the remote end.
+// ssh's own prompts (PIN, host key) go to /dev/tty and are unaffected.
+func remoteRun(u *UI, stdin io.Reader, args ...string) (string, error) {
+	var buf bytes.Buffer
+	cmd := exec.Command("ssh", args...)
+	cmd.Stdin = stdin
+	cmd.Stdout, cmd.Stderr = &buf, &buf
+	err := cmd.Run()
+	if out := strings.TrimSpace(buf.String()); out != "" {
+		u.Info("%s", clean(out))
+	}
+	return buf.String(), err
 }
 
 // gitSSHSuccess matches the greetings code hosts print after a successful key login. They exit
@@ -128,22 +187,25 @@ func splitTarget(t string) (userHost, port string) {
 // testGitSSH logs in to a code host's git SSH service with only this key.
 func testGitSSH(u *UI, id Identity, target string) {
 	userHost, port := splitTarget(target)
+	if err := checkDest(userHost); err != nil {
+		u.Warn("Not testing: %v.", err)
+		return
+	}
 	args := append([]string{"-T", "-n"}, id.onlyArgs()...)
 	if port != "" {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			u.Warn("Not testing: %q isn't a port.", port)
+			return
+		}
 		args = append(args, "-p", port)
 	}
-	args = append(args, userHost)
+	args = append(args, "--", userHost)
 	u.ShowCmd("ssh", args...)
 	if u.dryRun {
 		return
 	}
-	var buf bytes.Buffer
-	cmd := exec.Command("ssh", args...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = io.MultiWriter(os.Stdout, &buf)
-	cmd.Stderr = io.MultiWriter(os.Stderr, &buf)
-	_ = cmd.Run()
-	if gitSSHSuccess.Match(buf.Bytes()) {
+	out, _ := remoteRun(u, nil, args...) // code hosts exit non-zero even on success
+	if gitSSHSuccess.MatchString(out) {
 		u.OK("%s accepted the key.", userHost)
 	} else {
 		u.Warn("%s didn't confirm a login. Check the output above.", userHost)

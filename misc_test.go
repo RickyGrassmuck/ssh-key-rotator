@@ -157,3 +157,42 @@ func TestShellQuote(t *testing.T) {
 		t.Error("shellQuote mismatch")
 	}
 }
+
+func TestInsertBlockBeforeMatchAll(t *testing.T) {
+	got := insertBlock("Host a\n  User x\n\nMatch all\n  IdentityAgent ~/agent.sock\n", "B")
+	if !strings.Contains(got, "B\n\nMatch all") {
+		t.Errorf("block should precede 'Match all':\n%s", got)
+	}
+}
+
+func TestBlockBodyDetectsExistingBlock(t *testing.T) {
+	block := configBlock("label", "h1 h2", "/lib.so", "~/.ssh/k.pub", false, "2026-01-01")
+	cfg := insertBlock("Host *\n  User x\n", block)
+	if !strings.Contains(cfg, blockBody("h1 h2", "/lib.so", "~/.ssh/k.pub", false)) {
+		t.Error("an inserted block should be recognized on the next run, whatever its date")
+	}
+}
+
+func FuzzParsePublicKey(f *testing.F) {
+	f.Add("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl c")
+	f.Add("ssh-rsa AAAA")
+	f.Add("x AAAA/////w==")
+	f.Fuzz(func(t *testing.T, s string) {
+		if line, err := parsePublicKey(s); err == nil && len(strings.Fields(line)) < 2 {
+			t.Errorf("accepted %q as %q", s, line)
+		}
+	})
+}
+
+func FuzzInsertBlock(f *testing.F) {
+	f.Add("Host *\n  User x\n")
+	f.Add("Host a\r\nMatch all\r\n")
+	f.Add("")
+	f.Fuzz(func(t *testing.T, cfg string) {
+		const block = "# BLOCK-MARKER\nHost z\n    IdentitiesOnly yes"
+		got := insertBlock(cfg, block)
+		if strings.Count(got, "# BLOCK-MARKER")-strings.Count(cfg, "# BLOCK-MARKER") != 1 {
+			t.Errorf("block not inserted exactly once into %q", cfg)
+		}
+	})
+}

@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -134,7 +135,7 @@ func keygenTypeArg(keyType string) (string, error) {
 }
 
 // assessLocal fills in what this PC's OpenSSH can make and will use.
-func assessLocal(sshVersion string, major, minor int, keyTypes, accepted map[string]bool) []assessed {
+func assessLocal(sshVersion string, keyTypes, accepted map[string]bool) []assessed {
 	var out []assessed
 	for _, c := range candidateChoices() {
 		a := assessed{keyChoice: c}
@@ -175,11 +176,14 @@ func probeArgs(r sshResolved) []string {
 		"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
 		"-o", "GlobalKnownHostsFile=/dev/null",
 		"-o", "ConnectTimeout=10", "-o", "ControlPath=none",
-		"-p", r.Port, "-l", r.User, r.HostName, "true"}
+		"-p", r.Port, "-l", r.User, "--", r.HostName, "true"}
 }
 
 func probeHost(u *UI, target string) ([]string, error) {
-	g, err := output("ssh", "-G", target)
+	if err := checkDest(target); err != nil {
+		return nil, err
+	}
+	g, err := output("ssh", "-G", "--", target)
 	if err != nil {
 		return nil, err
 	}
@@ -187,13 +191,19 @@ func probeHost(u *UI, target string) ([]string, error) {
 	if r.ProxyJump != "" && r.ProxyJump != "none" {
 		return nil, errors.New("reached through ProxyJump; not checked")
 	}
+	if err := checkDest(r.HostName); err != nil {
+		return nil, fmt.Errorf("its HostName: %w", err)
+	}
 	args := probeArgs(r)
 	if u.dryRun {
 		u.ShowCmd("ssh", args...)
 		return nil, errors.New("dry run: not contacted")
 	}
+	// ConnectTimeout covers connecting, not a server that stalls mid-handshake.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	var stderr bytes.Buffer
-	cmd := exec.Command("ssh", args...)
+	cmd := exec.CommandContext(ctx, "ssh", args...)
 	cmd.Stderr = &stderr
 	_ = cmd.Run() // fails at authentication, by design
 	if algs := parseServerSigAlgs(stderr.String()); algs != nil {
@@ -201,7 +211,10 @@ func probeHost(u *UI, target string) ([]string, error) {
 	}
 	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
 	last := lines[len(lines)-1]
-	return nil, fmt.Errorf("no server-sig-algs announced (%s)", strings.TrimPrefix(last, "debug1: "))
+	if ctx.Err() != nil {
+		return nil, errors.New("timed out")
+	}
+	return nil, fmt.Errorf("no server-sig-algs announced (%s)", cleanLine(strings.TrimPrefix(last, "debug1: ")))
 }
 
 func runKeygen(u *UI) {
@@ -226,7 +239,7 @@ func runKeygen(u *UI) {
 		u.Die("ssh -Q key failed: %v", err)
 	}
 	gOut, _ := output("ssh", "-G", "localhost") // reads your config; doesn't connect
-	list := assessLocal(ver, major, minor, toSet(strings.Fields(typesOut)), acceptedFromSSHG(gOut))
+	list := assessLocal(ver, toSet(strings.Fields(typesOut)), acceptedFromSSHG(gOut))
 	for i := range list {
 		if list[i].Local && list[i].Keygen == nil {
 			t, err := keygenTypeArg(list[i].KeyType)
@@ -252,7 +265,7 @@ func runKeygen(u *UI) {
 		for _, t := range targets {
 			algs, err := probeHost(u, t)
 			if err != nil {
-				u.Warn("%s: %v", t, err)
+				u.Warn("%s: %v", cleanLine(t), err)
 				continue
 			}
 			set := toSet(algs)
@@ -271,7 +284,7 @@ func runKeygen(u *UI) {
 			}
 			u.OK("%s announces %d signature types", t, len(algs))
 			if len(pqOther) > 0 {
-				u.Info("  It also accepts post-quantum %s, which OpenSSH can't create.", strings.Join(pqOther, ", "))
+				u.Info("  It also accepts post-quantum %s, which OpenSSH can't create.", cleanLine(strings.Join(pqOther, ", ")))
 			}
 		}
 		u.Info("Note: a server's announced list is a strong hint, not a guarantee (code hosts may filter further).")
@@ -330,10 +343,12 @@ func runKeygen(u *UI) {
 	hn, _ := os.Hostname()
 	comment := u.Ask("Comment", fmt.Sprintf("%s@%s %s", userName, hn, time.Now().Format("2006-01-02")))
 	u.Info("ssh-keygen will ask for a passphrase. Use one: it encrypts the key file at rest.")
-	if err := u.Run("ssh-keygen", append(append([]string{}, choice.Keygen...), "-C", comment, "-f", path)...); err != nil {
+	// -a 64: more bcrypt KDF rounds than the default 16, so a stolen key file resists passphrase
+	// guessing longer (about half a second per unlock).
+	if err := u.Run("ssh-keygen", append(append([]string{}, choice.Keygen...), "-a", "64", "-C", comment, "-f", path)...); err != nil {
 		u.Die("ssh-keygen failed: %v", err)
 	}
-	pub := choice.KeyType + " AAAA...(dry-run) " + comment
+	pub := choice.KeyType + " AAAAdryRunPlaceholder " + comment
 	if !u.dryRun {
 		b, err := os.ReadFile(path + ".pub")
 		if err != nil {
