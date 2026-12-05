@@ -29,7 +29,7 @@ make build      # static binary ./ssh-key-rotator (pure Go, no cgo, no dependenc
 make install    # copies it to ~/.local/bin
 ```
 
-Needs Go 1.22+ to build. Runs on Linux and macOS (not Windows). At run time it needs `ssh` and
+Needs Go 1.26+ to build. Runs on Linux and macOS (not Windows). At run time it needs `ssh` and
 `ssh-keygen` (OpenSSH). `setup` also needs `ykman` (yubikey-manager), Yubico's PKCS#11 module
 `libykcs11` (yubico-piv-tool), and a running `pcscd`.
 

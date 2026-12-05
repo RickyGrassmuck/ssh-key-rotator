@@ -1,0 +1,8 @@
+# Built binary
+/ssh-key-rotator
+/yk-ssh-setup
+
+# Never commit keys
+*.pem
+id_*
+!id_*.go
