@@ -2,192 +2,100 @@
 
 [![ci](https://github.com/RickyGrassmuck/ssh-key-rotator/actions/workflows/ci.yml/badge.svg)](https://github.com/RickyGrassmuck/ssh-key-rotator/actions/workflows/ci.yml)
 
-An interactive tool for replacing 256-bit elliptic-curve SSH keys (Ed25519, ECDSA P-256) and
-registering the new key everywhere you log in.
+Replace your Ed25519 or ECDSA P-256 SSH keys with a stronger one, and register it everywhere you
+log in, in one interactive walkthrough.
 
-The December 2026 NSA advisory points to weaknesses in 256-bit elliptic curves. Larger curves,
-RSA and the NIST post-quantum algorithms are still approved. This tool helps you move to one of
-those:
+The December 2026 NSA advisory points to weaknesses in 256-bit elliptic curves, which is what
+Ed25519 and P-256 keys use. ssh-key-rotator moves you to a key type that's still approved:
 
-- **`setup`:** an ECDSA P-384 key generated on a YubiKey (PIV), so the private key never leaves
-  the device. FIDO2 SSH keys (`ed25519-sk`, `ecdsa-sk`) aren't used because they only come on
-  256-bit curves.
-- **`keygen`:** a standard key file of the best type your system supports:
-  ML-DSA-44 + Ed25519 hybrid (post-quantum, OpenSSH 10.6+) > RSA 4096 > ECDSA P-384 > P-521.
-- **`upload`:** register an existing public key with code hosts.
+- a **P-384 key on a YubiKey**, which never leaves the device, or
+- the **strongest key file your system supports**: a post-quantum ML-DSA hybrid (OpenSSH 10.6+),
+  otherwise RSA 4096.
 
-`setup` and `keygen` then update `~/.ssh/config` and can add the key to servers'
-`authorized_keys`. All three commands can upload the key to GitHub, GitLab, Gitea/Forgejo
-(incl. Codeberg), Bitbucket Cloud and SourceHut.
+It then adds the key to your SSH config, your servers, and GitHub, GitLab, Gitea/Forgejo,
+Bitbucket and SourceHut.
 
 ## Install
 
-**From a release:** download the archive for your platform and `SHA256SUMS` from
-[Releases](https://github.com/RickyGrassmuck/ssh-key-rotator/releases), then verify both the
-checksum and the build provenance before running it:
+Download the archive for your platform from
+[Releases](https://github.com/RickyGrassmuck/ssh-key-rotator/releases) and unpack it:
 
 ```sh
-sha256sum -c SHA256SUMS --ignore-missing     # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
-gh attestation verify ssh-key-rotator_*_linux_amd64.tar.gz --repo RickyGrassmuck/ssh-key-rotator
 tar -xzf ssh-key-rotator_*_linux_amd64.tar.gz
 ```
 
-The attestation proves the archive was built by this repository's release workflow from the
-tagged commit. Release builds are also reproducible; see [RELEASING.md](RELEASING.md).
-
-**From source:**
+Or, with Go 1.26+:
 
 ```sh
 go install github.com/RickyGrassmuck/ssh-key-rotator@latest
-# or, from a checkout:
-make build      # static binary ./ssh-key-rotator (pure Go, no cgo, no dependencies)
-make install    # copies it to ~/.local/bin
 ```
 
-Needs Go 1.26+ to build. Runs on Linux and macOS (not Windows). At run time it needs `ssh` and
-`ssh-keygen` (OpenSSH). `setup` also needs `ykman` (yubikey-manager), Yubico's PKCS#11 module
-`libykcs11` (yubico-piv-tool), and a running `pcscd`.
-
-## Usage
+Runs on Linux and macOS. It needs OpenSSH. For a YubiKey you also need `ykman`
+(yubikey-manager), `yubico-piv-tool` and a running `pcscd`; on Fedora:
 
 ```sh
-ssh-key-rotator -dry-run          # preview the YubiKey walkthrough
-ssh-key-rotator                   # YubiKey walkthrough
-ssh-key-rotator keygen            # make a standard key file of the best available type
-ssh-key-rotator upload -key FILE  # only upload a public key to code hosts
+sudo dnf install yubikey-manager yubico-piv-tool && sudo systemctl enable --now pcscd.socket
 ```
 
-`-dry-run` shows every command and API request that would change something, without running it.
-It still reads the YubiKey's status, but never writes a file or contacts another machine.
+To verify a download, see [RELEASING.md](RELEASING.md#verifying-a-release).
 
-### What `setup` does
+## Quick start
 
-1. Checks for the tools, finds the YubiKey, shows PIV status, and offers to change the PIN/PUK.
-2. Picks a slot (default 82, a "retired" slot, so 9A/9C/9D/9E stay untouched). An occupied slot is
-   never overwritten unless you type `overwrite <slot>`. Type `use` to reuse its key instead; the
-   tool then has the slot sign a challenge (`ykman --verify`) to prove the public key belongs to
-   the private key on the device.
-3. Generates an ECDSA P-384 key on the device with your chosen PIN and touch policies, and adds the
-   self-signed certificate that PKCS#11 needs to see the key.
-4. Writes the public key to `~/.ssh/yubikey/` and adds a `Host` block (`PKCS11Provider`,
-   `IdentityFile`, `IdentitiesOnly`) above `Host *` in `~/.ssh/config`.
-5. Optionally adds the key to servers, tests a login with only this key, and uploads it to code
-   hosts.
+```sh
+ssh-key-rotator            # YubiKey: create a P-384 key and set it up everywhere
+ssh-key-rotator keygen     # no YubiKey: create the strongest key file your system supports
+ssh-key-rotator upload     # just add an existing public key to your code hosts
+```
 
-### What `keygen` does
+Add `-dry-run` to any of them to see every step without changing anything.
 
-1. Works out locally which key types your OpenSSH can create (`ssh -Q key`) and your config and
-   system crypto policy allow (`PubkeyAcceptedAlgorithms`).
-2. Optionally, and only for hosts you name and approve, connects to each one to read the
-   `server-sig-algs` list it announces, then disconnects without logging in.
-3. Recommends the best type that works everywhere checked, then runs `ssh-keygen -a 64`, which
-   asks for the passphrase itself.
-4. Continues with the same SSH config, server and code-host steps as `setup`.
+The walkthrough asks before each step. You choose which hosts get the key, and it never contacts
+a server or code host without naming it and getting a yes.
 
-## Security model
+## What it changes
 
-**What it protects:** your API tokens, the integrity of `~/.ssh/config` and `authorized_keys`,
-and the guarantee that only the key you meant gets authorized. It runs as you, on your machine,
-with your permissions. It treats everything that comes from a server, an API or the YubiKey as
-untrusted.
+| Where | What |
+|---|---|
+| Your YubiKey | A new P-384 key in a free slot (82 by default). Existing keys are never overwritten unless you say so. |
+| `~/.ssh/yubikey/` or `~/.ssh/` | The new public key (and, for `keygen`, the passphrase-protected private key). |
+| `~/.ssh/config` | A `Host` block for the hosts you name, so they use the new key. A backup is saved first. |
+| Your servers | The key is added to `~/.ssh/authorized_keys` on the ones you approve. |
+| Code hosts | The key is added to your account on the ones you pick. |
 
-**Consent**
-- Nothing contacts another machine without a prompt that names it and defaults to **no**. That
-  covers adding a key to a server, test logins, host checks and code-host API calls.
-- Dry runs never write files and never contact anything.
+Your old keys aren't removed. Do that yourself once the new key works everywhere.
 
-**Tokens**
-- With a `gh` (GitHub), `glab` (GitLab) or `tea` (Gitea/Forgejo) login for the server, that
-  tool makes the API calls itself, and the token never passes through this one. The login is found from the tool's
-  local config, without touching the token or the network.
-- Otherwise tokens come from an environment variable or from a prompt with terminal echo off.
-  Echo is restored even on Ctrl-C, SIGTERM or end of input.
-- Tokens are never written to disk, printed, logged or passed on a command line.
-- A token from an environment variable is only offered by default to the service the variable
-  is meant for. For example, `GITEA_TOKEN` isn't sent to codeberg.org unless you say yes.
-- API calls never follow redirects, so a token can't be bounced to another host. Bitbucket's
-  pagination links must keep the same scheme and host.
-- Base URLs must be `https://` (`http://` only after a warning), and can't contain credentials,
-  a query or a fragment.
+## Signing in to code hosts
 
-**Commands and files**
-- Every ssh destination is validated (no leading `-`, no shell metacharacters) and passed after
-  `--`, so a host name can't become an ssh option such as `-oProxyCommand`.
-- Adding a key to a server runs a fixed POSIX `sh -s` script:
-  - The key is in a quoted heredoc, so the remote shell never interprets it. The key line must
-    be a single printable line with a base64 blob.
-  - A key that's already present is matched by its blob, not its comment, so it isn't added
-    twice.
-  - If the file has no trailing newline, one is added first, so the last existing key isn't
-    corrupted.
-  - Permissions are set with `umask 077`, and SELinux labels are restored.
-- `~/.ssh/config` is edited by writing a temporary file and renaming it over the original, after
-  a timestamped backup.
-  - Host patterns and paths are validated. `%` is escaped and paths with spaces are quoted.
-  - A config that ssh can't parse is never edited.
-  - If the edited config doesn't parse, the original is restored.
-  - Symlinked configs (dotfiles repos) are edited at their target, so the link survives.
-  - Running the tool again doesn't add a duplicate block.
+If you're already logged in with the code host's command-line tool, ssh-key-rotator uses that
+login, and your token never passes through it:
 
-**Terminal**
-- Text from servers, APIs and the YubiKey (including certificate subjects, which anyone with the
-  management key can write) is cleaned before it's printed. ANSI/OSC escape sequences, carriage
-  returns and bidirectional-override characters show up as visible `\xNN` escapes and can't
-  manipulate your terminal.
-
-**Your SSH agent**
-- The tool never runs `ssh-add` and never talks to a password manager.
-- Its own test logins use `-F /dev/null` and `IdentityAgent=none`, so only the new key is tried.
-- The one step that logs in your normal way (with your agent) is adding the key to a server's
-  `authorized_keys`, and its prompt says so.
-
-**Supply chain**
-- The tool uses no third-party Go modules.
-- Releases are reproducible and carry signed build-provenance attestations (see RELEASING.md).
-- CI pins GitHub Actions to commit SHAs, runs with a read-only token, and doesn't persist
-  checkout credentials.
-
-## Limitations
-
-- **The host check is a hint.** It reads the server's announced `server-sig-algs` without
-  verifying the host key, so a network attacker could change the list. That can only change a
-  recommendation: no credentials are sent. Code hosts may also filter key types further than they
-  announce.
-- **Only the default `authorized_keys` location is handled.** Servers with a custom
-  `AuthorizedKeysFile` (for example `/etc/ssh/authorized_keys/%u`) need the key added by hand.
-- **Test logins ignore your ssh_config.** They resolve the host with `ssh -G`, but then run
-  without your config, so `ProxyCommand`, `HostKeyAlias` and similar settings aren't applied
-  (`ProxyJump` is).
-- **Bitbucket and SourceHut are untested live.** Their API clients are covered by tests against
-  local fake servers, but haven't been tried against the live services.
-- **A YubiKey can't be backed up.** Keep a second authorized key (another YubiKey, or a key
-  file) on every server before removing old keys.
-
-## Code hosts
-
-| Host | API | Token needs |
+| Code host | Uses your login in | Or a token with |
 |---|---|---|
-| GitHub / GitHub Enterprise | `POST /user/keys` | classic `write:public_key`, or fine-grained "Git SSH keys: read and write"; or a [`gh`](https://cli.github.com) login with `admin:public_key` |
-| GitLab | `POST /api/v4/user/keys` | `api` scope; or a [`glab`](https://gitlab.com/gitlab-org/cli) login |
-| Gitea / Forgejo / Codeberg | `POST /api/v1/user/keys` | `write:user`; or a matching [`tea`](https://gitea.com/gitea/tea) login (0.14+), which makes the calls itself |
-| Bitbucket Cloud | `POST /2.0/users/{uuid}/ssh-keys` | Atlassian email + API token that can manage SSH keys |
-| SourceHut | meta.sr.ht GraphQL `createSSHKey` | personal token with SSH-key read/write |
+| GitHub | [`gh`](https://cli.github.com) | `write:public_key` |
+| GitLab | [`glab`](https://gitlab.com/gitlab-org/cli) | `api` |
+| Gitea / Forgejo / Codeberg | [`tea`](https://gitea.com/gitea/tea) (0.14+) | `write:user` |
+| Bitbucket Cloud | | An API token that can manage SSH keys |
+| SourceHut | | A personal token with SSH-key access |
 
-Each upload first lists your keys and skips keys that are already there.
+Without a login, it reads the token from an environment variable (`GH_TOKEN`, `GITLAB_TOKEN`,
+`GITEA_TOKEN`, …) or asks for it with typing hidden. Tokens are never saved.
 
-With a `gh`, `glab` or `tea` login for the server, the tool runs that tool's `api` command
-instead of asking for a token, so the token never passes through it. They report failures
-differently (`gh` and `glab` exit 1, `tea` exits 0), so the tool runs them with `-i` and goes by
-the HTTP status they print.
+## Good to know
 
-## Development
+- **YubiKey PIN and touch.** Each login asks for your PIV PIN. Then the YubiKey blinks: touch it
+  within about 15 seconds, or the login fails.
+- **Keep a second way in.** A YubiKey can't be backed up. Keep another authorized key (a second
+  YubiKey or a key file) on every server before removing old keys.
+- **Custom `authorized_keys` locations** (a server's `AuthorizedKeysFile`) aren't handled; add the
+  key there by hand.
+- **Bitbucket and SourceHut** support hasn't been tested against the live services yet.
 
-```sh
-make test   # gofmt check, go vet, go test -race
-make fuzz   # fuzz the public-key parser and the ssh_config editor
-```
+How it keeps your tokens, config and servers safe: [docs/security-model.md](docs/security-model.md).
 
-To report a security problem, see [SECURITY.md](SECURITY.md).
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see
+[SECURITY.md](SECURITY.md).
 
 ## License
 
