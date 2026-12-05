@@ -145,6 +145,11 @@ func buildGitea(u *UI) keyHost {
 	if base == "" {
 		return nil
 	}
+	if l, ok := teaLoginForBase(base); ok {
+		if u.Confirm(fmt.Sprintf("Use your tea login %q for %s? (tea makes the API calls; the token never passes through this tool)", cleanLine(l.Name), hostOf(base)), true) {
+			return newTeaGitea(l.Name, base)
+		}
+	}
 	if u.dryRun {
 		return newGitea(base, "")
 	}

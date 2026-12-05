@@ -166,11 +166,15 @@ untrusted.
 |---|---|---|
 | GitHub / GitHub Enterprise | `POST /user/keys` | classic `write:public_key`, or fine-grained "Git SSH keys: read and write" |
 | GitLab | `POST /api/v4/user/keys` | `api` scope |
-| Gitea / Forgejo / Codeberg | `POST /api/v1/user/keys` | `write:user` |
+| Gitea / Forgejo / Codeberg | `POST /api/v1/user/keys` | `write:user`; or a matching [`tea`](https://gitea.com/gitea/tea) login (0.14+), which makes the calls itself |
 | Bitbucket Cloud | `POST /2.0/users/{uuid}/ssh-keys` | Atlassian email + API token that can manage SSH keys |
 | SourceHut | meta.sr.ht GraphQL `createSSHKey` | personal token with SSH-key read/write |
 
 Each upload first lists your keys and skips keys that are already there.
+
+With a `tea` login for the server, the tool runs `tea api` instead of asking for a token, so the
+token never passes through it. `tea api` exits 0 even when a request fails, so the tool reads the
+HTTP status it prints instead.
 
 ## Development
 
