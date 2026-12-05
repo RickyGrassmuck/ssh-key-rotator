@@ -15,6 +15,15 @@ Ed25519 and P-256 keys use. ssh-key-rotator moves you to a key type that's still
 It then adds the key to your SSH config, your servers, and GitHub, GitLab, Gitea/Forgejo,
 Bitbucket and SourceHut.
 
+> [!WARNING]
+> **Use at your own risk.** ssh-key-rotator changes your YubiKey, your SSH configuration, and the
+> keys authorized on your servers and code hosts. It's provided as is, without warranty of any
+> kind (see [LICENSE](LICENSE)). The author isn't responsible for lost SSH access, locked or
+> reset YubiKeys, or any other problem that results from using it.
+>
+> Before you start, keep a working way into every server (another key, or console access), know
+> your YubiKey's PIV PIN and PUK, and try a `-dry-run` first.
+
 ## Install
 
 Download the archive for your platform from
