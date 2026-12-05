@@ -15,5 +15,5 @@ In scope: anything that lets this tool leak a token or private key material, aut
 the user didn't intend, run unintended commands locally or remotely, corrupt `~/.ssh/config`
 or `authorized_keys`, or contact a host without the user's confirmation.
 
-The threat model and the tool's defenses are described in the README under
-"Security model".
+The threat model and the tool's defenses are described in
+[docs/security-model.md](docs/security-model.md).
