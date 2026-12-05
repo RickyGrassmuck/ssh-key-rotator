@@ -120,6 +120,13 @@ func buildGitLab(u *UI) keyHost {
 	if base == "" {
 		return nil
 	}
+	if host := hostOf(base); base == "https://"+host { // glab addresses a host, not a sub-path or port
+		if user, err := glabUserFor(host); err == nil {
+			if u.Confirm(fmt.Sprintf("Use your glab login (%s) for %s? (glab makes the API calls; the token never passes through this tool)", cleanLine(user), host), true) {
+				return newGlabForge(host)
+			}
+		}
+	}
 	if u.dryRun {
 		return newGitLab(base, "")
 	}

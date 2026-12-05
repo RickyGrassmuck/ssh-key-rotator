@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,5 +148,56 @@ func TestGhForgeKeys(t *testing.T) {
 	}
 	if got := readArgs(t, argsFile); !strings.Contains(got, "--hostname\nghe.example.com\n") || !strings.Contains(got, "per_page=100&page=1") {
 		t.Errorf("args: %s", got)
+	}
+}
+
+// fakeCLIStdin is fakeCLI (gh style) that also saves what it reads on stdin.
+func fakeCLIStdin(t *testing.T, status, body string) (bin, argsFile, stdinFile string) {
+	t.Helper()
+	bin, argsFile = fakeCLI(t, true, status, body)
+	stdinFile = argsFile + ".stdin"
+	script, _ := os.ReadFile(bin)
+	script = []byte(strings.Replace(string(script), "#!/bin/sh\n", "#!/bin/sh\ncat > '"+stdinFile+"'\n", 1))
+	if err := os.WriteFile(bin, script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin, argsFile, stdinFile
+}
+
+func TestGlabForgeAdd(t *testing.T) {
+	f := newGlabForge("gitlab.com")
+	var argsFile, stdinFile string
+	f.bin, argsFile, stdinFile = fakeCLIStdin(t, "201 Created", `{"id":1}`)
+	title := trickyTitle + " :namespace :repo"
+	if err := f.Add(context.Background(), title, testKey); err != nil {
+		t.Fatal(err)
+	}
+	wantArgs := strings.Join([]string{"api", "--hostname", "gitlab.com", "-i", "-X", "POST", "--input", "-", "user/keys"}, "\n") + "\n"
+	if got := readArgs(t, argsFile); got != wantArgs {
+		t.Errorf("glab args =\n%s\nwant\n%s", got, wantArgs)
+	}
+	var sent map[string]string
+	if err := json.Unmarshal([]byte(readArgs(t, stdinFile)), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent["title"] != title || sent["key"] != testKey || sent["usage_type"] != "auth" {
+		t.Errorf("body sent: %v", sent)
+	}
+}
+
+func TestGlabForgeKeysAndErrors(t *testing.T) {
+	f := newGlabForge("gitlab.com")
+	var argsFile string
+	f.bin, argsFile = fakeCLI(t, true, "200 OK", `[{"id":1,"key":"ssh-ed25519 AAAA x"}]`)
+	if keys, err := f.Keys(context.Background()); err != nil || len(keys) != 1 {
+		t.Fatalf("keys %v, err %v", keys, err)
+	}
+	if got := readArgs(t, argsFile); !strings.Contains(got, "user/keys?per_page=100&page=1") {
+		t.Errorf("args: %s", got)
+	}
+	f.bin, _ = fakeCLI(t, true, "403 Forbidden", `{"message":"403 Forbidden"}`)
+	err := f.Add(context.Background(), "t", testKey)
+	if statusOf(err) != 403 || !strings.Contains(f.Hint(err), "'api' scope") {
+		t.Errorf("err %v, hint %q", err, f.Hint(err))
 	}
 }

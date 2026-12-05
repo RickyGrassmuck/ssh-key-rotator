@@ -1,12 +1,13 @@
 package main
 
-// Code hosts through their own command-line tools (gh for GitHub, tea for Gitea/Forgejo). The
+// Code hosts through their own command-line tools (gh for GitHub, glab for GitLab, tea for
+// Gitea/Forgejo). The
 // tool makes the API calls with its saved login, so the token never passes through this
 // program.
 //
-// The tools differ in how they report HTTP errors: gh exits 1, tea exits 0. So every call runs
-// with -i, and the HTTP status line, not the exit code, decides success. gh prints that line
-// and the headers on stdout before the body; tea prints them on stderr.
+// The tools differ in how they report HTTP errors: gh and glab exit 1, tea exits 0. So every
+// call runs with -i, and the HTTP status line, not the exit code, decides success. gh and glab
+// print that line and the headers on stdout before the body; tea prints them on stderr.
 
 import (
 	"bytes"
@@ -29,6 +30,7 @@ type forgeCLI struct {
 	listPath func(page int) string
 	pageSize int
 	addArgs  func(title, key string) []string
+	addBody  func(title, key string) []byte // JSON sent on stdin with the add call, or nil
 	hint     func(status int) string
 }
 
@@ -39,6 +41,9 @@ func (f *forgeCLI) Preview(title, key string) string {
 	parts := append([]string{f.bin}, f.pre...)
 	for _, a := range f.addArgs(title, keyID(key)) {
 		parts = append(parts, shellQuote(a))
+	}
+	if f.addBody != nil {
+		parts = append(parts, "<<<", shellQuote(string(f.addBody(title, keyID(key)))))
 	}
 	return strings.Join(parts, " ")
 }
@@ -76,10 +81,14 @@ func splitCLIResponse(stdout, stderr string) (status int, body string, ok bool) 
 	return 0, "", false
 }
 
-// call runs the tool and returns the response body, or an apiError for a non-2xx status.
-func (f *forgeCLI) call(ctx context.Context, args ...string) ([]byte, error) {
+// call runs the tool, with stdin as the request body if it isn't nil, and returns the response
+// body, or an apiError for a non-2xx status.
+func (f *forgeCLI) call(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, f.bin, append(append([]string{}, f.pre...), args...)...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr := cmd.Run()
 	status, body, ok := splitCLIResponse(stdout.String(), stderr.String())
@@ -102,7 +111,7 @@ func (f *forgeCLI) call(ctx context.Context, args ...string) ([]byte, error) {
 
 func (f *forgeCLI) Keys(ctx context.Context) ([]string, error) {
 	return pagedKeys(ctx, f.pageSize, func(page int) ([]string, error) {
-		body, err := f.call(ctx, f.listPath(page))
+		body, err := f.call(ctx, nil, f.listPath(page))
 		if err != nil {
 			return nil, err
 		}
@@ -115,7 +124,11 @@ func (f *forgeCLI) Keys(ctx context.Context) ([]string, error) {
 }
 
 func (f *forgeCLI) Add(ctx context.Context, title, key string) error {
-	_, err := f.call(ctx, f.addArgs(title, key)...)
+	var body []byte
+	if f.addBody != nil {
+		body = f.addBody(title, key)
+	}
+	_, err := f.call(ctx, body, f.addArgs(title, key)...)
 	return err
 }
 
@@ -221,6 +234,51 @@ func ghUserFor(host string) (string, error) {
 	out, err := output("gh", "config", "get", "-h", host, "user")
 	if err != nil || strings.TrimSpace(out) == "" {
 		return "", errors.New("no gh login for " + host)
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// ---------- glab (GitLab, self-managed GitLab) ----------
+
+// newGlabForge uses glab's login for host. The new key goes as a JSON body on stdin
+// (--input -), not as fields: glab's --field reads @file and expands :placeholders, and the
+// body sidesteps any such parsing of the title.
+func newGlabForge(host string) *forgeCLI {
+	return &forgeCLI{
+		label:    fmt.Sprintf("GitLab (%s, via glab)", host),
+		bin:      "glab",
+		pre:      []string{"api", "--hostname", host, "-i"},
+		gitSSH:   "git@" + host,
+		pageSize: 100,
+		listPath: func(page int) string { return fmt.Sprintf("user/keys?per_page=100&page=%d", page) },
+		addArgs:  func(string, string) []string { return []string{"-X", "POST", "--input", "-", "user/keys"} },
+		addBody: func(title, key string) []byte {
+			b, _ := json.Marshal(map[string]string{"title": title, "key": key, "usage_type": "auth"})
+			return b
+		},
+		hint: func(status int) string {
+			switch status {
+			case 401:
+				return "GitLab rejected glab's token. Log in again with: glab auth login --hostname " + host
+			case 403:
+				return "glab's token can't manage SSH keys: it needs the 'api' scope. Log in again with a token that has it: glab auth login --hostname " + host
+			case 400:
+				return "GitLab refused the key. It may already be on this or another account, or an admin may restrict key types."
+			}
+			return ""
+		},
+	}
+}
+
+// glabUserFor returns the account glab is logged in as on host, from glab's local config. It
+// doesn't touch the token or the network.
+func glabUserFor(host string) (string, error) {
+	if _, err := exec.LookPath("glab"); err != nil {
+		return "", err
+	}
+	out, err := output("glab", "config", "get", "user", "--host", host)
+	if err != nil || strings.TrimSpace(out) == "" {
+		return "", errors.New("no glab login for " + host)
 	}
 	return strings.TrimSpace(out), nil
 }

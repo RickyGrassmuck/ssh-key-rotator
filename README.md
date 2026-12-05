@@ -97,8 +97,8 @@ untrusted.
 - Dry runs never write files and never contact anything.
 
 **Tokens**
-- With a `gh` (GitHub) or `tea` (Gitea/Forgejo) login for the server, that tool makes the API
-  calls itself, and the token never passes through this one. The login is found from the tool's
+- With a `gh` (GitHub), `glab` (GitLab) or `tea` (Gitea/Forgejo) login for the server, that
+  tool makes the API calls itself, and the token never passes through this one. The login is found from the tool's
   local config, without touching the token or the network.
 - Otherwise tokens come from an environment variable or from a prompt with terminal echo off.
   Echo is restored even on Ctrl-C, SIGTERM or end of input.
@@ -168,16 +168,17 @@ untrusted.
 | Host | API | Token needs |
 |---|---|---|
 | GitHub / GitHub Enterprise | `POST /user/keys` | classic `write:public_key`, or fine-grained "Git SSH keys: read and write"; or a [`gh`](https://cli.github.com) login with `admin:public_key` |
-| GitLab | `POST /api/v4/user/keys` | `api` scope |
+| GitLab | `POST /api/v4/user/keys` | `api` scope; or a [`glab`](https://gitlab.com/gitlab-org/cli) login |
 | Gitea / Forgejo / Codeberg | `POST /api/v1/user/keys` | `write:user`; or a matching [`tea`](https://gitea.com/gitea/tea) login (0.14+), which makes the calls itself |
 | Bitbucket Cloud | `POST /2.0/users/{uuid}/ssh-keys` | Atlassian email + API token that can manage SSH keys |
 | SourceHut | meta.sr.ht GraphQL `createSSHKey` | personal token with SSH-key read/write |
 
 Each upload first lists your keys and skips keys that are already there.
 
-With a `gh` or `tea` login for the server, the tool runs `gh api` or `tea api` instead of asking
-for a token, so the token never passes through it. The two report failures differently (`gh`
-exits 1, `tea` exits 0), so the tool runs them with `-i` and goes by the HTTP status they print.
+With a `gh`, `glab` or `tea` login for the server, the tool runs that tool's `api` command
+instead of asking for a token, so the token never passes through it. They report failures
+differently (`gh` and `glab` exit 1, `tea` exits 0), so the tool runs them with `-i` and goes by
+the HTTP status they print.
 
 ## Development
 
