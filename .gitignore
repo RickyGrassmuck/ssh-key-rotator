@@ -6,3 +6,6 @@
 *.pem
 id_*
 !id_*.go
+
+# Release archives
+/dist/

@@ -18,10 +18,34 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
 )
+
+// version is set by release builds: go build -ldflags "-X main.version=v1.2.3".
+var version = ""
+
+// buildInfoVersion is the module version Go records for "go install ...@v1.2.3" builds.
+func buildInfoVersion() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		return bi.Main.Version
+	}
+	return ""
+}
+
+// versionString prefers the release-build version, then the module version, then "dev".
+func versionString(ldflagsVersion, moduleVersion string) string {
+	switch {
+	case ldflagsVersion != "":
+		return ldflagsVersion
+	case moduleVersion != "" && moduleVersion != "(devel)":
+		return moduleVersion
+	}
+	return "dev"
+}
 
 const usage = `ssh-key-rotator: replace Ed25519/P-256 SSH keys and register the new key where you log in.
 
@@ -34,6 +58,7 @@ Usage:
                                               ML-DSA hybrid > RSA 4096 > ECDSA P-384 > P-521.
   ssh-key-rotator upload [-dry-run] [-key F]  Only upload an existing public key to code hosts
                                               (GitHub, GitLab, Gitea/Forgejo/Codeberg, Bitbucket, SourceHut).
+  ssh-key-rotator version                     Print the version.
 
 Nothing contacts another machine without asking first: every such step names the host and
 defaults to no.
@@ -81,6 +106,8 @@ func main() {
 	}()
 
 	switch cmd {
+	case "version":
+		fmt.Println("ssh-key-rotator", versionString(version, buildInfoVersion()), runtime.Version())
 	case "setup":
 		runSetup(u)
 	case "upload":
