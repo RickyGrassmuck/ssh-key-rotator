@@ -150,8 +150,8 @@ func testLogin(u *UI, id Identity, host string) {
 	if u.dryRun {
 		return
 	}
-	if _, err := remoteRun(u, nil, args...); err != nil {
-		u.Warn("Login to %s with the new key failed. Is the key in its authorized_keys?", host)
+	if _, err := keyTestRun(u, id, args); err != nil {
+		u.Warn("Login to %s with the new key failed.", host)
 	} else {
 		u.OK("Login to %s with the new key works.", host)
 	}
@@ -165,10 +165,38 @@ func remoteRun(u *UI, stdin io.Reader, args ...string) (string, error) {
 	cmd.Stdin = stdin
 	cmd.Stdout, cmd.Stderr = &buf, &buf
 	err := cmd.Run()
-	if out := strings.TrimSpace(buf.String()); out != "" {
-		u.Info("%s", clean(out))
+	out := strings.ReplaceAll(buf.String(), "\r\n", "\n") // ssh ends its messages with CRLF
+	if trimmed := strings.TrimSpace(out); trimmed != "" {
+		u.Info("%s", clean(trimmed))
 	}
-	return buf.String(), err
+	return out, err
+}
+
+// keyTestRun runs a login test with only this key: it says what the YubiKey will need before
+// connecting, and explains a failure ssh reports cryptically.
+func keyTestRun(u *UI, id Identity, args []string) (string, error) {
+	if id.PKCS11 != "" {
+		u.Info("ssh will ask for your PIV PIN. Then the YubiKey blinks: touch it within about 15 seconds.")
+	}
+	out, err := remoteRun(u, nil, args...)
+	if hint := failureHint(out); hint != "" {
+		u.Warn("%s", hint)
+	}
+	return out, err
+}
+
+// failureHint explains the ssh errors a key test commonly hits, or returns "".
+func failureHint(out string) string {
+	switch {
+	case strings.Contains(out, "C_Login failed"):
+		return "The YubiKey rejected the PIN. Check the tries left with 'ykman piv info'; after 3 wrong PINs, only the PUK unblocks it."
+	case strings.Contains(out, "C_Sign failed"):
+		return "The YubiKey didn't sign: it wasn't touched within about 15 seconds of blinking (or the PIN wasn't entered). " +
+			"ssh then tried the .pub file as a private key, which is why it warned about an \"unprotected private key file\"; that warning is harmless. Run the test again and touch the key when it blinks."
+	case strings.Contains(out, "Permission denied (publickey"):
+		return "The server didn't accept this key. Make sure it's in the account's authorized keys (or uploaded to the code host)."
+	}
+	return ""
 }
 
 // gitSSHSuccess matches the greetings code hosts print after a successful key login. They exit
@@ -204,10 +232,10 @@ func testGitSSH(u *UI, id Identity, target string) {
 	if u.dryRun {
 		return
 	}
-	out, _ := remoteRun(u, nil, args...) // code hosts exit non-zero even on success
+	out, _ := keyTestRun(u, id, args) // code hosts exit non-zero even on success
 	if gitSSHSuccess.MatchString(out) {
 		u.OK("%s accepted the key.", userHost)
 	} else {
-		u.Warn("%s didn't confirm a login. Check the output above.", userHost)
+		u.Warn("%s didn't confirm a login.", userHost)
 	}
 }

@@ -201,3 +201,21 @@ func TestPemToSSHExtractsFromNoisyOutput(t *testing.T) {
 		t.Error("expected an error without a PEM block")
 	}
 }
+
+func TestFailureHint(t *testing.T) {
+	// From a real failed git test: PIN entered, YubiKey not touched in time.
+	sample := "C_Sign failed: 257\r\nsign_and_send_pubkey: signing failed for ECDSA \"pkcs11:?module-path=/usr/lib64/libykcs11.so.2\": unexpected internal error\r\n" +
+		"Load key \"/home/u/.ssh/yubikey/yk-1-slot82.pub\": bad permissions\r\ngit@github.com: Permission denied (publickey)."
+	if h := failureHint(sample); !strings.Contains(h, "touched") || !strings.Contains(h, "harmless") {
+		t.Errorf("hint for an untouched YubiKey: %q", h)
+	}
+	if h := failureHint("C_Login failed: 160"); !strings.Contains(h, "PIN") {
+		t.Errorf("hint for a wrong PIN: %q", h)
+	}
+	if h := failureHint("git@github.com: Permission denied (publickey)."); !strings.Contains(h, "didn't accept") {
+		t.Errorf("hint for an unknown key: %q", h)
+	}
+	if failureHint("Hi user! You've successfully authenticated") != "" {
+		t.Error("no hint expected on success")
+	}
+}
