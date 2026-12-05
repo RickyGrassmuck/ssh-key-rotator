@@ -13,7 +13,7 @@ jobs:
   test:
     strategy:
       matrix:
-        go: ["1.22", "stable"]
+        go: ["1.26", "stable"] # oldest supported Go release (keep in sync with go.mod) and the latest
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
