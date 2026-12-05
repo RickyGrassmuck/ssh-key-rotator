@@ -97,8 +97,11 @@ untrusted.
 - Dry runs never write files and never contact anything.
 
 **Tokens**
-- Tokens come from an environment variable, from `gh auth token` (if you agree), or from a
-  prompt with terminal echo off. Echo is restored even on Ctrl-C, SIGTERM or end of input.
+- With a `gh` (GitHub) or `tea` (Gitea/Forgejo) login for the server, that tool makes the API
+  calls itself, and the token never passes through this one. The login is found from the tool's
+  local config, without touching the token or the network.
+- Otherwise tokens come from an environment variable or from a prompt with terminal echo off.
+  Echo is restored even on Ctrl-C, SIGTERM or end of input.
 - Tokens are never written to disk, printed, logged or passed on a command line.
 - A token from an environment variable is only offered by default to the service the variable
   is meant for. For example, `GITEA_TOKEN` isn't sent to codeberg.org unless you say yes.
@@ -164,7 +167,7 @@ untrusted.
 
 | Host | API | Token needs |
 |---|---|---|
-| GitHub / GitHub Enterprise | `POST /user/keys` | classic `write:public_key`, or fine-grained "Git SSH keys: read and write" |
+| GitHub / GitHub Enterprise | `POST /user/keys` | classic `write:public_key`, or fine-grained "Git SSH keys: read and write"; or a [`gh`](https://cli.github.com) login with `admin:public_key` |
 | GitLab | `POST /api/v4/user/keys` | `api` scope |
 | Gitea / Forgejo / Codeberg | `POST /api/v1/user/keys` | `write:user`; or a matching [`tea`](https://gitea.com/gitea/tea) login (0.14+), which makes the calls itself |
 | Bitbucket Cloud | `POST /2.0/users/{uuid}/ssh-keys` | Atlassian email + API token that can manage SSH keys |
@@ -172,9 +175,9 @@ untrusted.
 
 Each upload first lists your keys and skips keys that are already there.
 
-With a `tea` login for the server, the tool runs `tea api` instead of asking for a token, so the
-token never passes through it. `tea api` exits 0 even when a request fails, so the tool reads the
-HTTP status it prints instead.
+With a `gh` or `tea` login for the server, the tool runs `gh api` or `tea api` instead of asking
+for a token, so the token never passes through it. The two report failures differently (`gh`
+exits 1, `tea` exits 0), so the tool runs them with `-i` and goes by the HTTP status they print.
 
 ## Development
 

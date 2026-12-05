@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 )
@@ -94,6 +93,11 @@ func buildGitHub(u *UI) keyHost {
 		u.Warn("%q isn't a host name (e.g. github.com or ghe.example.com).", cleanLine(host))
 		return nil
 	}
+	if user, err := ghUserFor(host); err == nil {
+		if u.Confirm(fmt.Sprintf("Use your gh login (%s) for %s? (gh makes the API calls; the token never passes through this tool)", cleanLine(user), host), true) {
+			return newGhForge(host)
+		}
+	}
 	if u.dryRun {
 		return newGitHub(host, "")
 	}
@@ -104,20 +108,7 @@ func buildGitHub(u *UI) keyHost {
 	if !dotcom {
 		sources = []tokenSource{{"GH_ENTERPRISE_TOKEN", true}, {"GITHUB_ENTERPRISE_TOKEN", true}}
 	}
-	tok := getToken(u, host, sources, help, func() string {
-		if _, err := exec.LookPath("gh"); err != nil {
-			return ""
-		}
-		if !u.Confirm("Use your GitHub CLI login (gh auth token)? It needs the write:public_key or admin:public_key scope.", true) {
-			return ""
-		}
-		out, err := output("gh", "auth", "token", "--hostname", host)
-		if err != nil || strings.TrimSpace(out) == "" {
-			u.Warn("gh has no login for %s.", host)
-			return ""
-		}
-		return strings.TrimSpace(out)
-	})
+	tok := getToken(u, host, sources, help, nil)
 	if tok == "" {
 		return nil
 	}
@@ -147,7 +138,7 @@ func buildGitea(u *UI) keyHost {
 	}
 	if l, ok := teaLoginForBase(base); ok {
 		if u.Confirm(fmt.Sprintf("Use your tea login %q for %s? (tea makes the API calls; the token never passes through this tool)", cleanLine(l.Name), hostOf(base)), true) {
-			return newTeaGitea(l.Name, base)
+			return newTeaForge(l.Name, base)
 		}
 	}
 	if u.dryRun {
