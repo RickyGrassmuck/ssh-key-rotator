@@ -49,9 +49,26 @@ gh release verify v1.2.3 --repo RickyGrassmuck/ssh-key-rotator
 gh release verify-asset v1.2.3 ssh-key-rotator_v1.2.3_linux_amd64.tar.gz --repo RickyGrassmuck/ssh-key-rotator
 ```
 
-Builds are reproducible: checking out the tag and running `make dist VERSION=v1.2.3` on Linux
-with the same Go version yields byte-identical archives, so `SHA256SUMS` matches. The Go version
-used is printed by `ssh-key-rotator version` and in the workflow log.
+### Reproducing a release
+
+Release builds are reproducible: rebuilding a tag yields byte-identical archives, so your
+`SHA256SUMS` matches the published one. On Linux, with GNU tar:
+
+```sh
+git clone --branch v1.2.3 https://github.com/RickyGrassmuck/ssh-key-rotator.git
+cd ssh-key-rotator
+GOTOOLCHAIN=go1.26.11 make dist VERSION=v1.2.3   # the release's Go version
+diff dist/SHA256SUMS /path/to/downloaded/SHA256SUMS
+```
+
+Two things matter:
+
+- **The exact official Go toolchain.** `ssh-key-rotator version` and the workflow log name it,
+  and `GOTOOLCHAIN` fetches it. Distribution builds of Go (Fedora's, for example) can embed extra
+  build settings and won't match.
+- **A plain clone, not a `git worktree`.** Go stamps the commit and module version into the
+  binary only when it finds a `.git` directory. In a worktree `.git` is a file, so the stamp is
+  left out and the binaries differ.
 
 ## Repository settings
 
