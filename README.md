@@ -22,6 +22,21 @@ those:
 
 ## Install
 
+**From a release:** download the archive for your platform and `SHA256SUMS` from
+[Releases](https://github.com/RickyGrassmuck/ssh-key-rotator/releases), then verify both the
+checksum and the build provenance before running it:
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing     # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
+gh attestation verify ssh-key-rotator_*_linux_amd64.tar.gz --repo RickyGrassmuck/ssh-key-rotator
+tar -xzf ssh-key-rotator_*_linux_amd64.tar.gz
+```
+
+The attestation proves the archive was built by this repository's release workflow from the
+tagged commit. Release builds are also reproducible; see [RELEASING.md](RELEASING.md).
+
+**From source:**
+
 ```sh
 go install github.com/RickyGrassmuck/ssh-key-rotator@latest
 # or, from a checkout:
@@ -125,6 +140,7 @@ untrusted.
 
 **Supply chain**
 - The tool uses no third-party Go modules.
+- Releases are reproducible and carry signed build-provenance attestations (see RELEASING.md).
 - CI pins GitHub Actions to commit SHAs, runs with a read-only token, and doesn't persist
   checkout credentials.
 

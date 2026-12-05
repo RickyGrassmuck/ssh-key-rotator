@@ -196,3 +196,17 @@ func FuzzInsertBlock(f *testing.F) {
 		}
 	})
 }
+
+func TestVersionString(t *testing.T) {
+	cases := []struct{ ldflags, module, want string }{
+		{"v1.2.3", "v0.0.1", "v1.2.3"},
+		{"", "v1.4.0", "v1.4.0"},
+		{"", "(devel)", "dev"},
+		{"", "", "dev"},
+	}
+	for _, c := range cases {
+		if got := versionString(c.ldflags, c.module); got != c.want {
+			t.Errorf("versionString(%q, %q) = %q, want %q", c.ldflags, c.module, got, c.want)
+		}
+	}
+}
