@@ -63,9 +63,10 @@ Usage:
 Nothing contacts another machine without asking first: every such step names the host and
 defaults to no.
 
-Tokens come from environment variables (GH_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN, GITEA_TOKEN,
-FORGEJO_TOKEN, CODEBERG_TOKEN, BITBUCKET_API_TOKEN with BITBUCKET_USER, SRHT_TOKEN), from
-'gh auth token' if you agree, or a hidden prompt. They're never saved.
+With a gh (GitHub), glab (GitLab) or tea (Gitea/Forgejo) login for the server, that tool makes
+the API calls and the token never passes through this one. Otherwise tokens come from environment variables
+(GH_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN, GITEA_TOKEN, FORGEJO_TOKEN, CODEBERG_TOKEN,
+BITBUCKET_API_TOKEN with BITBUCKET_USER, SRHT_TOKEN) or a hidden prompt. They're never saved.
 
 Flags:
 `
